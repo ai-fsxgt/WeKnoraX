@@ -5665,6 +5665,7 @@ export default {
     confirm: 'Confirm binding',
     confirmUnified: 'Authorize the entire bot',
     authorizer: 'Signed in as',
+    switchAccount: 'Switch account',
     selectWorkspace: 'Select a workspace',
     verifyChat: 'Check the chat details and only confirm links you received in that chat.',
     directNotice: 'This IM account will be able to use the selected workspace’s knowledge bases in private chats with the bot.',

@@ -84,6 +84,7 @@ import MyInvitationsDialog from '@/components/MyInvitationsDialog.vue'
 import { logout as logoutApi } from '@/api/auth'
 import type { TenantInfo } from '@/api/tenant'
 import { useAuthStore } from '@/stores/auth'
+import { consumeIntegrationLoginReturn } from '@/utils/loginReturn'
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -91,6 +92,8 @@ const createVisible = ref(false)
 const invitationsVisible = ref(false)
 const policyLoading = ref(true)
 const policyLoadFailed = ref(false)
+// 只读取一次：创建空间时下面两处跳转会先后触发，必须去往同一地址
+const workspaceEntry = consumeIntegrationLoginReturn() || '/platform/knowledge-bases'
 
 async function loadPolicy() {
   policyLoading.value = true
@@ -114,14 +117,14 @@ onMounted(async () => {
 watch(
   () => authStore.hasValidTenant,
   (ready) => {
-    if (ready) router.replace('/platform/knowledge-bases')
+    if (ready) router.replace(workspaceEntry)
   },
 )
 
 async function onTenantCreated(tenant: TenantInfo) {
   await authStore.refreshFromAuthMe()
   authStore.setSelectedTenant(tenant.id, tenant.name)
-  await router.replace('/platform/knowledge-bases')
+  await router.replace(workspaceEntry)
 }
 
 async function handleLogout() {

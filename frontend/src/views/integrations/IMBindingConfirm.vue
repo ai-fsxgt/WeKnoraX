@@ -29,7 +29,12 @@
             {{ target.external_user_id }}
           </dd>
           <dt>{{ t('imBinding.authorizer') }}</dt>
-          <dd>{{ authStore.user?.username }}</dd>
+          <dd>
+            {{ authStore.user?.username }}
+            <t-button variant="text" theme="primary" size="small" :disabled="submitting" @click="switchAccount">
+              {{ t('imBinding.switchAccount') }}
+            </t-button>
+          </dd>
         </dl>
         <t-alert
           :theme="unified || group ? 'warning' : 'info'"
@@ -54,12 +59,15 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { logout as logoutApi } from '@/api/auth'
 import { confirmIMBindingLink, previewIMBindingLink, type IMBindingLink } from '@/api/im'
 import { useAuthStore } from '@/stores/auth'
+import { markIntegrationOIDCAttempted, rememberIntegrationLoginReturn } from '@/utils/loginReturn'
 
 const route = useRoute()
+const router = useRouter()
 const authStore = useAuthStore()
 const { t } = useI18n()
 const token = computed(() => new URLSearchParams(route.hash.slice(1)).get('token'))
@@ -101,6 +109,8 @@ function refreshBindingAccount() {
 }
 
 watch([token, () => authStore.currentUserId], async ([linkToken, userID], _, onCleanup) => {
+  // 切换账号退出后不再预览，避免未登录请求触发全局登录跳转
+  if (!userID) return
   let active = true
   onCleanup(() => { active = false })
   target.value = null
@@ -127,6 +137,15 @@ watch([token, () => authStore.currentUserId], async ([linkToken, userID], _, onC
     if (active) loading.value = false
   }
 }, { immediate: true })
+
+async function switchAccount() {
+  await logoutApi()
+  authStore.logout()
+  rememberIntegrationLoginReturn(route.fullPath)
+  // 不自动跳转单点登录，否则会用原会话登回同一账号
+  markIntegrationOIDCAttempted()
+  await router.replace('/login')
+}
 
 async function confirm() {
   const current = target.value

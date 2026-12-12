@@ -913,6 +913,7 @@ export default {
     confirm: '연결 확인',
     confirmUnified: '봇 전체 연결 확인',
     authorizer: '승인 계정',
+    switchAccount: '계정 전환',
     selectWorkspace: '워크스페이스 선택',
     verifyChat: '채팅 정보를 확인하고 해당 채팅에서 직접 받은 링크만 승인하세요.',
     directNotice: '이 IM 계정은 봇과의 개인 채팅에서 선택한 워크스페이스의 지식 베이스를 이용할 수 있습니다.',

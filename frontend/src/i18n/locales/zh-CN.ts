@@ -915,6 +915,7 @@ export default {
     confirm: '确认绑定',
     confirmUnified: '确认绑定整个机器人',
     authorizer: '授权账号',
+    switchAccount: '切换账号',
     selectWorkspace: '请选择工作空间',
     verifyChat: '请核对会话信息，只确认你在对应会话中获取的链接。',
     directNotice: '绑定后，这个 IM 账号可在私聊中使用所选工作空间的知识库。',
