@@ -9,6 +9,7 @@ import (
 
 // ExternalDocumentService manages documents owned by third-party systems.
 type ExternalDocumentService interface {
+	// A nil folderPath preserves the current directory on update. An empty path selects the root.
 	UpsertExternalDocument(
 		ctx context.Context,
 		knowledgeBaseID string,
@@ -16,6 +17,7 @@ type ExternalDocumentService interface {
 		externalID string,
 		file *multipart.FileHeader,
 		metadata map[string]string,
+		folderPath *string,
 	) (*types.ExternalDocumentResult, error)
 	GetExternalDocument(
 		ctx context.Context,

@@ -24,7 +24,7 @@ const (
 
 // UpsertExternalDocument godoc
 // @Summary      创建或更新外部文档
-// @Description  由 source_id 和 external_id 唯一标识文档；服务端按内容指纹幂等处理
+// @Description  由 source_id 和 external_id 唯一标识文档。仅变更目录时返回 updated，保留文档 ID，不重新解析。
 // @Tags         外部文档
 // @Accept       multipart/form-data
 // @Produce      json
@@ -32,8 +32,9 @@ const (
 // @Param        source_id   formData  string true  "来源系统标识"
 // @Param        external_id formData  string true  "来源系统中的文档标识"
 // @Param        file        formData  file   true  "文档文件"
+// @Param        folder_path formData  string false "知识库相对目录，如 人力资源部/管理制度。省略时新建到根目录，更新保留原目录。空字符串表示根目录。"
 // @Param        metadata    formData  string false "业务元数据JSON"
-// @Success      200         {object}  map[string]interface{} "文档内容未变化"
+// @Success      200         {object}  map[string]interface{} "文档内容和目录均未变化"
 // @Success      202         {object}  map[string]interface{} "已提交创建或更新"
 // @Failure      400         {object}  errors.AppError
 // @Failure      404         {object}  errors.AppError
@@ -69,6 +70,10 @@ func (h *KnowledgeHandler) UpsertExternalDocument(c *gin.Context) {
 		}
 	}
 
+	var folderPath *string
+	if value, ok := c.GetPostForm("folder_path"); ok {
+		folderPath = &value
+	}
 	result, err := h.externalDocuments.UpsertExternalDocument(
 		ctx,
 		knowledgeBaseID,
@@ -76,6 +81,7 @@ func (h *KnowledgeHandler) UpsertExternalDocument(c *gin.Context) {
 		externalID,
 		file,
 		metadata,
+		folderPath,
 	)
 	if err != nil {
 		h.handleExternalDocumentError(c, err)

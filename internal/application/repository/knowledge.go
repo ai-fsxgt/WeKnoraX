@@ -39,7 +39,10 @@ func escapeLikeKeyword(keyword string) string {
 // counter jump back up and never reach zero (the "stuck
 // pending_subtasks_count / never promoted to completed" bug). Omitting
 // the column here means UpdateKnowledge can never touch it.
-var omitFieldsOnUpdate = []string{"DeletedAt", "PendingSubtasksCount"}
+//
+// Folder moves and renames also own their column. A processing task may
+// still hold the old path when it saves the document's status.
+var omitFieldsOnUpdate = []string{"DeletedAt", "PendingSubtasksCount", "FolderPath"}
 
 // knowledgeRepository implements knowledge base and knowledge repository interface
 type knowledgeRepository struct {
