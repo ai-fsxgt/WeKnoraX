@@ -1,10 +1,10 @@
 # IM 集成开发文档
 
-WeKnora 的 IM 集成模块将企业微信、飞书、Lark、Slack、Telegram 和钉钉接入知识问答管道，支持用户在私聊中使用自己所选工作空间的知识库进行问答。
+WeKnora 的 IM 集成模块将企业微信、飞书、Lark、Slack、Telegram 和钉钉接入知识问答管道，支持在私聊和已开启群聊问答的群里使用授权工作空间的知识库。
 
-IM 机器人由系统管理员统一配置。普通用户不需要创建第三方应用，只需在 WeKnora 中选择机器人和工作空间，生成一次性绑定码并直接发送给机器人，即可建立个人账号绑定。
+IM 机器人由系统管理员统一配置。普通用户通过机器人回复的链接登录 WeKnora，选择工作空间并确认授权。
 
-> 当前个人绑定支持企业微信、飞书、Lark、Slack、Telegram 和钉钉，仅支持私聊。微信、QQ 机器人尚未开放个人绑定；Mattermost 和云之家不在本次适配范围内。
+> 当前个人绑定支持企业微信、飞书、Lark、Slack、Telegram 和钉钉。企业微信的群聊问答要求使用 WebSocket 模式。微信、QQ 机器人尚未开放个人绑定；Mattermost 和云之家不在本次适配范围内。
 
 ## 目录
 
@@ -674,21 +674,22 @@ IM 管理分为系统机器人配置和个人账号绑定，两者权限与职�
 - **添加机器人**：选择平台，配置模式、输出方式和平台凭据，保存后按需启用。
 - **编辑机器人**：平台不可更改；未填写的凭据字段保留原值，凭据不会通过管理接口回显。
 - **启用或停用**：只有启用且配置完整的机器人会接收个人绑定和问答消息。
-- **替换机器人身份**：修改决定 `bot_identity` 的凭据时，已有用户绑定和未消费绑定码同时失效。
+- **替换机器人身份**：修改决定 `bot_identity` 的凭据时，已有用户绑定和未使用的绑定链接同时失效。
 - **删除机器人**：删除后停止运行，并撤销该机器人下的用户绑定。
 
 企业微信、飞书、Lark、Slack、Telegram 和钉钉支持个人绑定。微信和 QQ 机器人可以由系统管理员配置，但暂不向普通用户开放个人绑定。
 
-### 个人账号绑定
+### 通过 IM 链接绑定
 
-普通用户在 **设置 → 发布集成 → IM** 中完成绑定：
+管理员需将 `FRONTEND_BASE_URL` 配置为 IM 用户可访问的前端地址。
 
-1. 选择自己的知识库工作空间和一个已启用的 IM 机器人。
-2. 生成有效期为 5 分钟的一次性绑定码。
-3. 在对应客户端中与机器人私聊，直接发送绑定码，不需要输入 `/bind` 等命令。
-4. 页面确认绑定成功后，后续私聊会使用所选工作空间内支持快速问答的非临时知识库。
+1. 私聊给机器人发消息，或在已开启群聊问答的群里提及机器人。
+2. 点击机器人回复的一次性链接，登录 WeKnora，核对机器人、会话和授权范围。
+3. 选择工作空间并确认，返回原会话提问。
 
-一个 WeKnora 用户在同一机器人下只能绑定一个 IM 身份，一个 IM 身份也只能绑定一个 WeKnora 用户。用户可在同一页面解除绑定，解除后排队中和正在生成的回答会被停止。
+链接 5 分钟内有效，请勿转发。持有链接的登录用户可以授权自己的工作空间，以首次确认成功为准。灵活模式只授权当前私聊或群聊。统一模式会授权该机器人的所有私聊和支持的群聊使用所选空间的全部可用知识库。
+
+如需更换工作空间，请在 **设置 → 发布集成 → IM → 当前绑定** 解除原绑定，再回到 IM 获取新链接。解绑会停止排队中和正在生成的回答。
 
 ---
 
@@ -698,10 +699,10 @@ IM 管理分为系统机器人配置和个人账号绑定，两者权限与职�
 系统管理员
     │ 配置平台应用和机器人凭据
     ▼
-IMChannel（系统级机器人） ──▶ Adapter ──▶ 已验证的私聊消息
+IMChannel（系统级机器人） ──▶ Adapter ──▶ 已验证的 IM 消息
                                            │
-普通用户                                    │ 外部用户 ID
-    │ 选择工作空间并生成一次性绑定码          ▼
+普通用户                                    │ 私聊用户或群聊 ID
+    │ 打开链接并确认工作空间                ▼
     └──────────────────────────────▶ UserBinding
                                            │
                          WeKnora 用户 + 工作空间成员资格
@@ -712,7 +713,7 @@ IMChannel（系统级机器人） ──▶ Adapter ──▶ 已验证的私聊
                          ChannelSession ──▶ QA Pipeline
                                            │
                                            ▼
-                                      IM 私聊回复
+                                      IM 会话回复
 ```
 
 `IMChannel` 只保存系统级机器人配置，不携带用户、工作空间、Agent 或知识库范围。每条消息都通过 `UserBinding` 解析 WeKnora 用户和工作空间，并在执行前和投递前重新校验绑定、账号、成员资格及渠道状态。
@@ -774,28 +775,25 @@ CREATE TABLE im_channels (
 `im_user_bindings` 保存已经验证的 IM 身份与 WeKnora 用户、工作空间之间的关系，核心字段如下：
 
 ```text
-id, im_channel_id, external_user_id, external_user_name,
+id, im_channel_id, chat_type, binding_scope, external_user_id, external_user_name,
 user_id, tenant_id, status, created_at, updated_at, revoked_at
 ```
 
-未撤销记录满足两个唯一约束：
-
-- 同一机器人下，一个 `external_user_id` 只能绑定一个 WeKnora 用户。
-- 同一机器人下，一个 `user_id` 只能绑定一个 IM 身份。
+灵活模式下，同一机器人中的私聊身份与 WeKnora 账号一一对应。同一账号可绑定多个群，每个群只能有一个有效绑定。统一模式下，整个机器人只能有一个有效绑定。
 
 ### im_binding_requests
 
-`im_binding_requests` 保存短期、一次性的绑定请求。数据库只保存绑定码的 SHA-256 哈希；状态为 `pending`、`consumed` 或 `cancelled`，有效期为 5 分钟。机器人身份变化时，该机器人的待消费请求会被取消。
+服务端按已验证的 IM 消息记录机器人、会话类型和外部标识，仅保存令牌的 SHA-256 哈希。用户确认后才写入账号和空间，并将请求从 `pending` 更新为 `consumed`。同一授权范围内的其他待确认请求同时变为 `cancelled`。
 
 ### im_channel_sessions
 
 `im_channel_sessions` 将一个有效绑定映射到当前 WeKnora 会话：
 
 ```text
-binding_id → session_id
+(binding_id, context_key) → session_id
 ```
 
-每个有效绑定最多有一条未删除映射。`/clear` 会软删除映射，下次私聊创建新会话；解绑或机器人身份变化也会软删除对应映射。
+每个绑定下的每个上下文最多有一条有效映射。`/clear` 会软删除映射，下次私聊创建新会话；解绑或机器人身份变化也会软删除对应映射。
 
 ---
 
@@ -822,8 +820,8 @@ binding_id → session_id
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/api/v1/im/channels` | 列出已启用且支持个人绑定的机器人 |
-| POST | `/api/v1/im/binding-requests` | 为指定机器人和工作空间生成一次性绑定码 |
-| GET | `/api/v1/im/binding-requests/:id` | 查询当前用户创建的绑定请求 |
+| POST | `/api/v1/im/binding-links/preview` | 提交 `token` 查看当前账号 `user_id`、机器人、会话和授权范围 |
+| POST | `/api/v1/im/binding-links/confirm` | 提交 `token`、`tenant_id` 和预览时的账号 `expected_user_id` 确认绑定 |
 | GET | `/api/v1/im/bindings` | 列出当前用户的有效绑定 |
 | DELETE | `/api/v1/im/bindings/:id` | 解除当前用户拥有的绑定 |
 
@@ -845,11 +843,11 @@ binding_id → session_id
 
 ### UserBinding — 用户绑定
 
-`UserBinding` 将机器人验证过的外部用户 ID 绑定到一个 WeKnora 用户和一个工作空间。收到消息后，系统会实时确认用户、工作空间成员资格、机器人和绑定均有效，不依赖客户端自行声明身份。
+`UserBinding` 将机器人验证过的外部用户或群聊 ID 绑定到一个 WeKnora 用户和一个工作空间。收到消息后，系统会实时确认用户、工作空间成员资格、机器人和绑定均有效，不依赖客户端自行声明身份。
 
 ### BindingRequest — 一次性绑定请求
 
-登录用户先在网页创建 `BindingRequest`，再把页面显示的 `WK-...` 绑定码直接发送给机器人。机器人使用已验证的消息发送者 ID 消费绑定码，客户端不需要支持斜杠命令或网页回调。
+未绑定时，机器人发送一次性链接。登录用户可以预览目标和授权范围。确认时，服务端校验链接、机器人状态和工作空间成员资格，在同一事务内创建绑定并消费链接。
 
 ### IncomingMessage — 统一入站消息
 
@@ -862,7 +860,7 @@ type IncomingMessage struct {
     UserID      string            // 平台验证后的用户标识
     UserName    string
     ChatID      string            // 平台会话标识
-    ChatType    ChatType          // 当前个人绑定只接受 direct
+    ChatType    ChatType          // direct 或 group
     Content     string
     MessageID   string
     FileKey     string
@@ -885,7 +883,7 @@ type ReplyMessage struct {
 
 ### ChannelSession — 会话映射
 
-`ChannelSession` 为每个有效绑定保存一个当前 WeKnora 会话。绑定不再按群聊、Agent 或渠道配置选择会话；解绑后映射失效，重新绑定会创建新会话。
+`ChannelSession` 按绑定和上下文标识隔离不同成员、群聊和话题。解绑后映射失效，重新绑定会创建新会话。
 
 ---
 
@@ -894,7 +892,7 @@ type ReplyMessage struct {
 ### 完整消息处理流程
 
 ```
-用户与机器人私聊
+用户私聊或在群内提及机器人
         │
         ▼
 ┌─ HTTP Handler / 长连接回调 ────────────────────┐
@@ -905,12 +903,12 @@ type ReplyMessage struct {
                        ▼
 ┌─ im.Service.HandleMessage ─────────────────────┐
 │  1. 消息去重和按机器人、用户限流                  │
-│  2. 拒绝群聊以及未开放个人绑定的平台               │
-│  3. 绑定码消息：校验发送者并消费一次性请求          │
-│  4. 普通消息：解析有效 UserBinding                 │
+│  2. 检查平台和群聊开关                             │
+│  3. 根据私聊用户或群聊标识查找绑定                  │
+│  4. 未绑定时回复一次性链接并结束                   │
 │  5. 校验账号、工作空间成员资格和机器人状态          │
 │  6. 加载工作空间内支持快速问答的非临时知识库        │
-│  7. 解析或创建该绑定唯一的 ChannelSession          │
+│  7. 解析或创建当前上下文的 ChannelSession          │
 │  8. 命令进入 CommandRegistry，普通消息进入 qaQueue │
 └──────────────────────┬─────────────────────────┘
                        ▼
@@ -919,10 +917,10 @@ type ReplyMessage struct {
 │  根据 output_mode 选择流式输出或完整输出           │
 └──────────────────────┬─────────────────────────┘
                        ▼
-                 IM 私聊回复并持久化会话
+                 IM 会话回复并持久化会话
 ```
 
-绑定码必须在私聊中作为普通文本直接发送。任何 `WK-` 开头的文本都只进入绑定流程，不会作为问题发送给模型。
+链接只用于在网页上确认绑定。用户确认后，下一条 IM 消息按已绑定的工作空间处理。
 
 ### 渠道生命周期
 
@@ -1209,7 +1207,7 @@ Slack 服务器 ──HTTP POST──▶ /api/v1/im/callback/{channel_id}
 ```
 
 - **签名验证：** 使用 `signing_secret` 对请求体进行 HMAC-SHA256 签名验证，防止伪造请求。
-- **事件过滤：** Adapter 可解析 `message` 和 `app_mention` 事件并忽略机器人自己的消息；个人绑定服务只接受私聊。
+- **事件过滤：** Adapter 可解析 `message` 和 `app_mention` 事件并忽略机器人自己的消息；群内提及机器人时可发起群聊绑定。
 - **URL 验证：** 自动处理 Slack 的 `url_verification` challenge 请求。
 
 #### WebSocket 模式 (Socket Mode)

@@ -293,8 +293,8 @@ func RegisterIMChannelRoutes(r *gin.RouterGroup, imHandler *handler.IMHandler, g
 	bindings := r.Group("/im", g.Viewer())
 	{
 		bindings.GET("/channels", imHandler.ListBindableIMChannels)
-		bindings.POST("/binding-requests", imHandler.CreateIMBindingRequest)
-		bindings.GET("/binding-requests/:id", imHandler.GetIMBindingRequest)
+		bindings.POST("/binding-links/preview", imHandler.PreviewIMBindingLink)
+		bindings.POST("/binding-links/confirm", imHandler.ConfirmIMBindingLink)
 		bindings.GET("/bindings", imHandler.ListIMBindings)
 		bindings.DELETE("/bindings/:id", imHandler.DeleteIMBinding)
 	}

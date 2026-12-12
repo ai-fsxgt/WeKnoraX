@@ -346,7 +346,7 @@ func (h *IMHandler) ToggleIMChannel(c *gin.Context) {
 //
 // ListBindableIMChannels godoc
 // @Summary      获取可绑定的 IM 渠道
-// @Description  获取已启用机器人列表，包含 binding_mode 与统一模式的 is_bound 状态；已统一绑定的机器人不可生成绑定码
+// @Description  获取已启用机器人列表，包含绑定模式和统一绑定状态
 // @Tags         IM 绑定
 // @Produce      json
 // @Success      200  {object}  map[string]interface{}  "可绑定渠道列表"
@@ -361,73 +361,74 @@ func (h *IMHandler) ListBindableIMChannels(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"data": channels})
 }
 
-// CreateIMBindingRequest starts the web-to-IM one-time-code flow.
-//
-// CreateIMBindingRequest godoc
-// @Summary      创建 IM 绑定请求
-// @Description  为当前用户和工作空间生成一次性 IM 绑定码
+// PreviewIMBindingLink godoc
+// @Summary      查看 IM 绑定链接
+// @Description  返回当前登录账号 user_id、机器人、会话标识及授权范围，不消耗链接
 // @Tags         IM 绑定
 // @Accept       json
 // @Produce      json
-// @Param        request  body      map[string]interface{}  true  "绑定参数（im_channel_id/tenant_id）"
-// @Success      200      {object}  map[string]interface{}  "绑定请求"
-// @Failure      400      {object}  map[string]interface{}  "请求参数或渠道状态错误"
-// @Failure      403      {object}  map[string]interface{}  "无工作空间访问权限"
-// @Failure      409      {object}  map[string]interface{}  "机器人已统一绑定"
+// @Param        request  body      map[string]interface{}  true  "链接令牌（token）"
+// @Success      200  {object}  map[string]interface{}  "绑定目标及授权范围"
+// @Failure      400  {object}  map[string]interface{}  "请求参数或渠道状态错误"
+// @Failure      410  {object}  map[string]interface{}  "链接无效、已使用或已过期"
 // @Security     Bearer
-// @Router       /im/binding-requests [post]
-func (h *IMHandler) CreateIMBindingRequest(c *gin.Context) {
+// @Router       /im/binding-links/preview [post]
+func (h *IMHandler) PreviewIMBindingLink(c *gin.Context) {
 	userID, ok := types.UserIDFromContext(c.Request.Context())
 	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 		return
 	}
 	var req struct {
-		IMChannelID string `json:"im_channel_id" binding:"required"`
-		TenantID    uint64 `json:"tenant_id" binding:"required"`
+		Token string `json:"token" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	result, err := h.imService.CreateBindingRequest(
-		c.Request.Context(), userID, strings.TrimSpace(req.IMChannelID), req.TenantID,
-	)
+	view, err := h.imService.PreviewBindingLink(c.Request.Context(), userID, req.Token)
 	if err != nil {
 		writeIMBindingError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"data": result})
+	c.JSON(http.StatusOK, gin.H{"data": view})
 }
 
-// GetIMBindingRequest returns the current user's binding request status.
-//
-// GetIMBindingRequest godoc
-// @Summary      获取 IM 绑定请求
-// @Description  获取当前用户指定绑定请求的状态
+// ConfirmIMBindingLink godoc
+// @Summary      确认 IM 绑定
+// @Description  将链接对应的私聊、群聊或整个机器人绑定至当前用户选择的工作空间
 // @Tags         IM 绑定
+// @Accept       json
 // @Produce      json
-// @Param        id   path      string                  true  "绑定请求 ID"
-// @Success      200  {object}  map[string]interface{}  "绑定请求"
-// @Failure      404  {object}  map[string]interface{}  "绑定请求不存在"
+// @Param        request  body      map[string]interface{}  true  "必填 token、tenant_id、预览账号 expected_user_id"
+// @Success      200  {object}  map[string]interface{}  "绑定成功"
+// @Failure      400  {object}  map[string]interface{}  "请求参数或渠道状态错误"
+// @Failure      403  {object}  map[string]interface{}  "无工作空间访问权限"
+// @Failure      409  {object}  map[string]interface{}  "登录账号已变更或存在绑定冲突"
+// @Failure      410  {object}  map[string]interface{}  "链接无效、已使用或已过期"
 // @Security     Bearer
-// @Router       /im/binding-requests/{id} [get]
-func (h *IMHandler) GetIMBindingRequest(c *gin.Context) {
+// @Router       /im/binding-links/confirm [post]
+func (h *IMHandler) ConfirmIMBindingLink(c *gin.Context) {
 	userID, ok := types.UserIDFromContext(c.Request.Context())
 	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 		return
 	}
-	result, err := h.imService.GetBindingRequest(userID, c.Param("id"))
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "binding request not found"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to get binding request"})
+	var req struct {
+		Token          string `json:"token" binding:"required"`
+		TenantID       uint64 `json:"tenant_id" binding:"required"`
+		ExpectedUserID string `json:"expected_user_id" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"data": result})
+	_, err := h.imService.ConfirmBindingLink(c.Request.Context(), userID, req.ExpectedUserID, req.TenantID, req.Token)
+	if err != nil {
+		writeIMBindingError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true})
 }
 
 // ListIMBindings lists the current user's active IM bindings.
@@ -485,15 +486,23 @@ func (h *IMHandler) DeleteIMBinding(c *gin.Context) {
 
 func writeIMBindingError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, im.ErrBindingLinkInvalid):
+		c.JSON(http.StatusGone, gin.H{"error": "binding_link_invalid"})
+	case errors.Is(err, im.ErrBindingAccountChanged):
+		c.JSON(http.StatusConflict, gin.H{"error": "binding_account_changed"})
+	case errors.Is(err, im.ErrBindingIdentityInUse):
+		c.JSON(http.StatusConflict, gin.H{"error": "conversation_already_bound"})
+	case errors.Is(err, im.ErrBindingUserInUse):
+		c.JSON(http.StatusConflict, gin.H{"error": "private_account_already_bound"})
 	case errors.Is(err, im.ErrChannelAlreadyBound):
 		c.JSON(http.StatusConflict, gin.H{"error": "channel_already_bound"})
 	case errors.Is(err, im.ErrBindingUnavailable):
-		c.JSON(http.StatusBadRequest, gin.H{"error": "channel is unavailable for account binding"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "binding_unavailable"})
 	case errors.Is(err, im.ErrBindingMembershipInvalid):
-		c.JSON(http.StatusForbidden, gin.H{"error": "workspace membership is unavailable"})
+		c.JSON(http.StatusForbidden, gin.H{"error": "binding_membership_invalid"})
 	default:
 		logger.Errorf(c.Request.Context(), "[IM] Binding request failed: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create binding request"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "binding_failed"})
 	}
 }
 
@@ -599,7 +608,7 @@ func (h *IMHandler) IMCallback(c *gin.Context) {
 
 	// Process message asynchronously
 	go func() {
-		if err := h.imService.HandleMessage(asyncCtx, msg, channelID); err != nil {
+		if err := h.imService.HandleMessage(asyncCtx, msg, channel); err != nil {
 			logger.Errorf(asyncCtx, "[IM] Handle message error for channel %s: %v", channelID, err)
 		}
 	}()

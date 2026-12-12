@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestConsumeBindingCodeMultiGroupUniqueness(t *testing.T) {
+func TestConfirmBindingLinkMultiGroupUniqueness(t *testing.T) {
 	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	require.NoError(t, err)
 	previousDir, err := os.Getwd()
@@ -58,53 +58,55 @@ func TestConsumeBindingCodeMultiGroupUniqueness(t *testing.T) {
 		memberService: memberService,
 	}
 	ctx := context.Background()
+	channel, err := svc.GetChannelByID("im-bot")
+	require.NoError(t, err)
 
 	bind := func(userID string, chatType ChatType, externalID string) *UserBinding {
 		t.Helper()
-		request, err := svc.CreateBindingRequest(ctx, userID, "im-bot", 9001)
+		token, err := svc.createBindingToken(ctx, channel, chatType, externalID, "")
 		require.NoError(t, err)
-		binding, err := svc.ConsumeBindingCode(ctx, "im-bot", chatType, externalID, "", request.Code)
+		view, err := svc.PreviewBindingLink(ctx, userID, token)
+		require.NoError(t, err)
+		require.Equal(t, userID, view.UserID)
+		require.Equal(t, chatType, view.ChatType)
+		require.Equal(t, externalID, view.ExternalUserID)
+		binding, err := svc.ConfirmBindingLink(ctx, userID, view.UserID, 9001, token)
 		require.NoError(t, err)
 		require.Equal(t, userID, binding.UserID)
 		require.Equal(t, uint64(9001), binding.TenantID)
 		require.Equal(t, chatType, binding.ChatType)
 		require.Equal(t, externalID, binding.ExternalUserID)
-		consumed, err := svc.GetBindingRequest(userID, request.ID)
-		require.NoError(t, err)
-		require.Equal(t, IMBindingRequestConsumed, consumed.Status)
-		require.NotNil(t, consumed.BindingID)
-		require.Equal(t, binding.ID, *consumed.BindingID)
+		_, err = svc.ConfirmBindingLink(ctx, userID, view.UserID, 9001, token)
+		require.ErrorIs(t, err, ErrBindingLinkInvalid)
 		return binding
 	}
 
+	otherLink, err := svc.createBindingToken(ctx, channel, ChatTypeGroup, "group-1", "")
+	require.NoError(t, err)
+	view, err := svc.PreviewBindingLink(ctx, "im-user-1", otherLink)
+	require.NoError(t, err)
+	_, err = svc.ConfirmBindingLink(ctx, "im-user-2", view.UserID, 9001, otherLink)
+	require.ErrorIs(t, err, ErrBindingAccountChanged)
+	_, err = svc.PreviewBindingLink(ctx, "im-user-2", otherLink)
+	require.NoError(t, err)
 	group1 := bind("im-user-1", ChatTypeGroup, "group-1")
 	group2 := bind("im-user-1", ChatTypeGroup, "group-2")
 	direct := bind("im-user-1", ChatTypeDirect, "direct-1")
 	require.NotEqual(t, group1.ID, group2.ID)
 	require.NotEqual(t, group1.ID, direct.ID)
 
-	for _, tc := range []struct {
-		name       string
-		userID     string
-		chatType   ChatType
-		externalID string
-		wantErr    error
-	}{
-		{"second direct identity", "im-user-1", ChatTypeDirect, "direct-2", ErrBindingUserInUse},
-		{"another account claiming the group", "im-user-2", ChatTypeGroup, "group-1", ErrBindingIdentityInUse},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			request, err := svc.CreateBindingRequest(ctx, tc.userID, "im-bot", 9001)
-			require.NoError(t, err)
-			binding, err := svc.ConsumeBindingCode(ctx, "im-bot", tc.chatType, tc.externalID, "", request.Code)
-			require.ErrorIs(t, err, tc.wantErr)
-			require.Nil(t, binding)
-			pending, err := svc.GetBindingRequest(tc.userID, request.ID)
-			require.NoError(t, err)
-			require.Equal(t, IMBindingRequestPending, pending.Status)
-			require.Nil(t, pending.BindingID)
-		})
-	}
+	_, err = svc.ConfirmBindingLink(ctx, "im-user-2", "im-user-2", 9001, otherLink)
+	require.ErrorIs(t, err, ErrBindingLinkInvalid)
+	_, err = svc.createBindingToken(ctx, channel, ChatTypeGroup, "group-1", "")
+	require.ErrorIs(t, err, ErrBindingIdentityInUse)
+
+	token, err := svc.createBindingToken(ctx, channel, ChatTypeDirect, "direct-2", "")
+	require.NoError(t, err)
+	binding, err := svc.ConfirmBindingLink(ctx, "im-user-1", "im-user-1", 9001, token)
+	require.ErrorIs(t, err, ErrBindingUserInUse)
+	require.Nil(t, binding)
+	_, err = svc.PreviewBindingLink(ctx, "im-user-1", token)
+	require.NoError(t, err)
 
 	bindings, err := svc.ListUserBindings("im-user-1")
 	require.NoError(t, err)
@@ -115,5 +117,5 @@ func TestConsumeBindingCodeMultiGroupUniqueness(t *testing.T) {
 	require.ElementsMatch(t, []string{group1.ID, group2.ID, direct.ID}, bindingIDs)
 	otherBindings, err := svc.ListUserBindings("im-user-2")
 	require.NoError(t, err)
-	require.Empty(t, otherBindings)
+	require.Equal(t, []UserBindingView{}, otherBindings)
 }

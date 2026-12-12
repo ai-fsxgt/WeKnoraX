@@ -35,12 +35,20 @@ type Config struct {
 	PromptTemplates *PromptTemplatesConfig `yaml:"prompt_templates" json:"prompt_templates"`
 	IM              *IMConfig              `yaml:"im"               json:"im"`
 	Agent           *AgentConfig           `yaml:"agent"            json:"agent"`
-	// FrontendBaseURL is the externally-visible origin of the SPA, used
-	// to compose absolute share-link URLs. Empty falls back to a host-
-	// relative URL ("/register?token=…") which the SPA then resolves
-	// against window.location.origin — fine for typical single-origin
-	// deployments. Sourced from FRONTEND_BASE_URL env at startup.
+	// FrontendBaseURL is the externally visible SPA origin for invitation and IM binding links.
 	FrontendBaseURL string `yaml:"frontend_base_url" json:"frontend_base_url"`
+}
+
+// FrontendOrigin returns the configured public SPA address without a trailing slash.
+func (cfg *Config) FrontendOrigin() string {
+	var origin string
+	if cfg != nil {
+		origin = strings.TrimSpace(cfg.FrontendBaseURL)
+	}
+	if origin == "" {
+		origin = strings.TrimSpace(os.Getenv("FRONTEND_BASE_URL"))
+	}
+	return strings.TrimRight(origin, "/")
 }
 
 // AgentConfig represents the global agent settings.

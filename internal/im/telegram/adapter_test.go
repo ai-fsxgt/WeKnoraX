@@ -126,7 +126,7 @@ func TestParseTelegramMessage_GroupAddressing(t *testing.T) {
 		{name: "other mention", text: "@other_bot 请回答", wantMessage: false},
 		{name: "reply to bot", text: "继续", replyUserID: testBot.ID, wantContent: "继续", wantMessage: true},
 		{name: "reply to user", text: "继续", replyUserID: 1234, wantMessage: false},
-		{name: "binding code", text: "WK-AT5XB3RZ47CRYOP2", wantContent: "WK-AT5XB3RZ47CRYOP2", wantMessage: true},
+		{name: "unaddressed text", text: "WK-AT5XB3RZ47CRYOP2", wantMessage: false},
 	}
 
 	for _, tt := range tests {

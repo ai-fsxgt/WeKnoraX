@@ -286,11 +286,11 @@ const (
 	// IMBindingStatusRevoked identifies a binding that can no longer be used.
 	IMBindingStatusRevoked = "revoked"
 
-	// IMBindingRequestPending identifies a binding code that can still be consumed.
+	// IMBindingRequestPending identifies a binding link that can still be consumed.
 	IMBindingRequestPending = "pending"
-	// IMBindingRequestConsumed identifies a binding code that completed successfully.
+	// IMBindingRequestConsumed identifies a binding link that completed successfully.
 	IMBindingRequestConsumed = "consumed"
-	// IMBindingRequestCancelled identifies a binding code replaced before use.
+	// IMBindingRequestCancelled identifies a binding link cancelled before use.
 	IMBindingRequestCancelled = "cancelled"
 )
 
@@ -331,23 +331,24 @@ func (b *UserBinding) BeforeCreate(_ *gorm.DB) error {
 	return nil
 }
 
-// BindingRequest is a short-lived, single-use proof initiated by an
-// authenticated web user and completed in a direct or enabled group chat.
+// BindingRequest is issued for a verified IM conversation. Only confirmation
+// by a signed-in web user supplies the account and workspace.
 type BindingRequest struct {
-	ID          string `json:"id"                     gorm:"type:varchar(36);primaryKey"`
-	CodeHash    string `json:"-"                      gorm:"type:varchar(64);not null;uniqueIndex"`
-	IMChannelID string `json:"im_channel_id"         gorm:"type:varchar(36);not null;index"`
-	UserID      string `json:"user_id"                gorm:"type:varchar(36);not null;index"`
-	TenantID    uint64 `json:"tenant_id"              gorm:"not null;index"`
-	Status      string `json:"status"                 gorm:"type:varchar(20);not null;default:'pending'"`
-	//nolint:lll // JSON and database names intentionally mirror the external identity column.
-	ClaimedExternalUserID string     `json:"claimed_external_user_id,omitempty" gorm:"type:varchar(255);not null;default:''"`
-	BindingID             *string    `json:"binding_id,omitempty"    gorm:"type:varchar(36)"`
-	ExpiresAt             time.Time  `json:"expires_at"`
-	ConsumedAt            *time.Time `json:"consumed_at,omitempty"`
-	CancelledAt           *time.Time `json:"cancelled_at,omitempty"`
-	CreatedAt             time.Time  `json:"created_at"`
-	UpdatedAt             time.Time  `json:"updated_at"`
+	ID               string   `gorm:"type:varchar(36);primaryKey"`
+	TokenHash        string   `json:"-" gorm:"type:varchar(64);not null;uniqueIndex"`
+	IMChannelID      string   `gorm:"type:varchar(36);not null;index"`
+	ChatType         ChatType `gorm:"type:varchar(20)"`
+	ExternalUserID   string   `gorm:"type:varchar(255);not null"`
+	ExternalUserName string   `gorm:"type:varchar(255);not null"`
+	UserID           *string  `gorm:"type:varchar(36);index"`
+	TenantID         *uint64  `gorm:"index"`
+	Status           string   `gorm:"type:varchar(20);not null;default:'pending'"`
+	BindingID        *string  `gorm:"type:varchar(36)"`
+	ExpiresAt        time.Time
+	ConsumedAt       *time.Time
+	CancelledAt      *time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 // TableName returns the binding request table name.

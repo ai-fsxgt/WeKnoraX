@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -266,6 +267,7 @@ type Service struct {
 	memberService    interfaces.TenantMemberService
 	organizationSvc  interfaces.OrganizationService
 	systemSettingSvc interfaces.SystemSettingService
+	frontendOrigin   string
 
 	// Knowledge services resolve the selected workspace's own and shared knowledge bases.
 	kbService      interfaces.KnowledgeBaseService
@@ -831,6 +833,7 @@ func NewService(
 		memberService:    memberService,
 		organizationSvc:  organizationService,
 		systemSettingSvc: systemSetting,
+		frontendOrigin:   appCfg.FrontendOrigin(),
 		kbService:        kbService,
 		kbShareService:   kbShareService,
 		streamManager:    streamManager,
@@ -1110,7 +1113,7 @@ func (s *Service) StartChannel(channel *IMChannel) error {
 func (s *Service) startChannelInternal(channel *IMChannel, factory AdapterFactory) error {
 	// Build the message handler that delegates to HandleMessage with this channel's config
 	msgHandler := func(msgCtx context.Context, msg *IncomingMessage) error {
-		return s.HandleMessage(msgCtx, msg, channel.ID)
+		return s.HandleMessage(msgCtx, msg, channel)
 	}
 
 	ctx := context.Background()
@@ -1637,6 +1640,7 @@ func sameChannelRuntimeConfig(cached, fresh *IMChannel) bool {
 	}
 	return cached.ID == fresh.ID &&
 		cached.Platform == fresh.Platform &&
+		cached.BotIdentity == fresh.BotIdentity &&
 		cached.Enabled == fresh.Enabled &&
 		cached.Mode == fresh.Mode &&
 		cached.OutputMode == fresh.OutputMode &&
@@ -1691,26 +1695,17 @@ func (s *Service) isDuplicate(ctx context.Context, messageID string) bool {
 	return loaded
 }
 
-// HandleMessage processes an incoming IM message end-to-end using channel config.
-func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, channelID string) error {
+// HandleMessage keeps the channel that verified the event through link issuance.
+func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, channel *IMChannel) error {
 	if msg == nil {
 		return errors.New("incoming message is nil")
 	}
 
-	// Load the system-managed bot installation before deriving any message key.
-	adapter, channel, ok := s.GetChannelAdapter(channelID)
-	if !ok {
-		ch, err := s.GetChannelByID(channelID)
-		if err != nil {
-			return fmt.Errorf("channel not found: %s", channelID)
-		}
-		if err := s.StartChannel(ch); err != nil {
-			return fmt.Errorf("start channel %s: %w", channelID, err)
-		}
-		adapter, channel, ok = s.GetChannelAdapter(channelID)
-		if !ok {
-			return fmt.Errorf("channel adapter not available after start: %s", channelID)
-		}
+	// A delayed callback must not restart or use a replacement bot under the same channel ID.
+	channelID := channel.ID
+	adapter, active, ok := s.GetChannelAdapter(channelID)
+	if !ok || !sameChannelRuntimeConfig(channel, active) {
+		return fmt.Errorf("IM channel stopped or changed since message receipt: %s", channelID)
 	}
 
 	var (
@@ -1784,36 +1779,18 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 		}
 	}
 
-	if bindingCode, ok := messageBindingCode(msg.Content, chatType); ok {
-		return s.handleBindingCode(ctx, adapter, channelID, chatType, externalID, externalName, bindingCode, msg)
-	}
-
 	if binding == nil {
 		binding, member, err = s.ResolveActiveBinding(ctx, channelID, chatType, externalID)
 	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return s.sendBindingLink(ctx, adapter, channel, msg, externalID, externalName)
+	}
+	if errors.Is(err, ErrBindingMembershipInvalid) {
+		content := fmt.Sprintf("绑定的账号或工作空间权限已失效，请原授权者在「%s」恢复权限，或解绑后重新授权。", s.systemName(ctx))
+		return adapter.SendReply(ctx, msg, &ReplyMessage{Content: content, IsFinal: true})
+	}
 	if err != nil {
-		systemName := s.systemName(ctx)
-		content := fmt.Sprintf("尚未绑定「%s」账号。请先登录「%s」，在 IM 绑定页面选择工作空间，再将生成的绑定码发送给我。",
-			systemName, systemName)
-		if chatType == ChatTypeGroup {
-			content = fmt.Sprintf("当前群尚未绑定知识库账号。请登录「%s」生成绑定码，并在本群发送给机器人；同一账号可以绑定多个群。",
-				systemName)
-		}
-		if channel.BindingMode == BindingModeUnified {
-			content = fmt.Sprintf("机器人尚未绑定工作空间。请登录「%s」生成绑定码并发送给我；首次绑定后，所有人将使用该工作空间的知识库。", systemName)
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			if errors.Is(err, ErrBindingMembershipInvalid) {
-				content = fmt.Sprintf("绑定的账号或工作空间权限已失效，请登录「%s」重新绑定。", systemName)
-				if channel.BindingMode == BindingModeUnified {
-					content = fmt.Sprintf("机器人的授权账号或工作空间权限已失效，请原授权者在「%s」恢复权限，或解绑后重新授权。", systemName)
-				}
-			} else {
-				return fmt.Errorf("resolve active binding: %w", err)
-			}
-		}
-		_ = adapter.SendReply(ctx, msg, &ReplyMessage{Content: content, IsFinal: true})
-		return nil
+		return fmt.Errorf("resolve active binding: %w", err)
 	}
 
 	logger.Infof(ctx, "[IM] HandleMessage: channel=%s platform=%s user=%s chat=%s msgtype=%s content_len=%d",
@@ -2002,68 +1979,41 @@ func bindingIdentity(msg *IncomingMessage) (ChatType, string, string, error) {
 	}
 }
 
-func (s *Service) handleBindingCode(
-	ctx context.Context,
-	adapter Adapter,
-	channelID string,
-	chatType ChatType,
-	externalID string,
-	externalName string,
-	bindingCode string,
-	msg *IncomingMessage,
+func (s *Service) sendBindingLink(
+	ctx context.Context, adapter Adapter, channel *IMChannel, msg *IncomingMessage, externalID, externalName string,
 ) error {
-	binding, err := s.ConsumeBindingCode(ctx, channelID, chatType, externalID, externalName, bindingCode)
-	systemName := s.systemName(ctx)
-	content := fmt.Sprintf("绑定成功，后续将使用你在「%s」中选择的工作空间。", systemName)
-	if chatType == ChatTypeGroup {
-		content = fmt.Sprintf("群聊绑定成功。群成员将使用当前账号在「%s」中选择的工作空间，并分别维护对话上下文。", systemName)
+	origin, err := url.Parse(s.frontendOrigin)
+	if err != nil || origin.Host == "" || (origin.Scheme != "http" && origin.Scheme != "https") ||
+		origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" {
+		return adapter.SendReply(ctx, msg, &ReplyMessage{
+			Content: "暂时无法生成绑定链接，请联系管理员配置有效的前端访问地址。", IsFinal: true,
+		})
 	}
-	if binding != nil && binding.BindingScope == BindingScopeChannel {
-		content = "机器人统一绑定成功。所有私聊和群聊将使用所选工作空间的全部可用知识库，各用户的对话上下文独立保存。"
+
+	token, err := s.createBindingToken(ctx, channel, msg.ChatType, externalID, externalName)
+	if errors.Is(err, ErrChannelAlreadyBound) || errors.Is(err, ErrBindingIdentityInUse) {
+		return adapter.SendReply(ctx, msg, &ReplyMessage{Content: "已完成绑定，请重新发送消息。", IsFinal: true})
 	}
 	if err != nil {
-		switch {
-		case errors.Is(err, ErrChannelAlreadyBound):
-			content = "机器人已统一绑定工作空间，不能使用其他绑定码覆盖。请原授权者先在网页中解除绑定。"
-		case errors.Is(err, ErrBindingCodeInvalid):
-			content = fmt.Sprintf("绑定码无效或已过期，请登录「%s」重新生成。", systemName)
-		case errors.Is(err, ErrBindingIdentityInUse):
-			content = fmt.Sprintf("当前 IM 账号已绑定其他「%s」账号，请先解除原绑定。", systemName)
-			if chatType == ChatTypeGroup {
-				content = fmt.Sprintf("当前群已绑定其他「%s」账号，请先解除原绑定。", systemName)
-			}
-		case errors.Is(err, ErrBindingUserInUse):
-			content = fmt.Sprintf("当前「%s」账号已绑定该机器人下的其他私聊，请先解除原绑定。", systemName)
-		case errors.Is(err, ErrBindingMembershipInvalid):
-			content = fmt.Sprintf("账号或工作空间权限已失效，请返回「%s」重新选择。", systemName)
-		case errors.Is(err, ErrBindingUnavailable):
-			content = "当前机器人暂不可绑定，请联系系统管理员。"
-		default:
-			return fmt.Errorf("consume binding code: %w", err)
-		}
+		return fmt.Errorf("create IM binding link: %w", err)
 	}
-	if sendErr := adapter.SendReply(ctx, msg, &ReplyMessage{Content: content, IsFinal: true}); sendErr != nil {
-		return fmt.Errorf("send binding result: %w", sendErr)
-	}
-	return nil
-}
 
-// messageBindingCode accepts an exact binding code in private chat. Group
-// clients may retain an @mention prefix, so the final token is also checked.
-func messageBindingCode(content string, chatType ChatType) (string, bool) {
-	content = strings.TrimSpace(content)
-	if IsBindingCode(content) {
-		return content, true
+	// Keep the secret in the fragment so the web server and link previews never receive it.
+	link := s.frontendOrigin + "/integrations/im-bind#token=" + token
+	switch channel.Platform {
+	case string(PlatformDingtalk), string(PlatformWeCom), string(PlatformTelegram):
+		link = "[点击绑定工作空间](" + link + ")"
 	}
-	if chatType != ChatTypeGroup {
-		return "", false
+	scope := "当前私聊尚未绑定工作空间。"
+	if msg.ChatType == ChatTypeGroup {
+		scope = "当前群尚未绑定工作空间。绑定后，群内所有成员都能使用所选空间的知识库。"
 	}
-	fields := strings.Fields(content)
-	if len(fields) < 2 {
-		return "", false
+	if channel.BindingMode == BindingModeUnified {
+		scope = "此机器人采用统一绑定，授权后所有私聊和支持的群聊都能使用所选空间的全部可用知识库。"
 	}
-	candidate := fields[len(fields)-1]
-	return candidate, IsBindingCode(candidate)
+	content := fmt.Sprintf("%s\n请点击链接登录「%s」，选择工作空间并确认。链接 %d 分钟内有效，请勿转发。\n\n%s",
+		scope, s.systemName(ctx), int(bindingLinkTTL.Minutes()), link)
+	return adapter.SendReply(ctx, msg, &ReplyMessage{Content: content, IsFinal: true})
 }
 
 func (s *Service) resolveBindingKnowledgeBaseIDs(ctx context.Context, tenantID uint64) ([]string, error) {
@@ -3458,14 +3408,18 @@ func (s *Service) UpdateChannel(channel *IMChannel, confirmBindingReset bool) er
 		if modeChanged && !confirmBindingReset {
 			return ErrBindingModeConfirmationRequired
 		}
+		now := time.Now().UTC()
 		if identityChanged || modeChanged {
-			now := time.Now().UTC()
-			if err := cancelChannelBindingCodes(tx, channel.ID, now); err != nil {
+			if err := cancelBindingLinks(tx, channel.ID, now); err != nil {
 				return err
 			}
 			var err error
 			revokedBindingIDs, err = revokeChannelBindingsInTx(tx, channel.ID, now)
 			if err != nil {
+				return err
+			}
+		} else if stored.AllowGroupChat && !channel.AllowGroupChat {
+			if err := cancelBindingLinks(tx.Where("chat_type = ?", ChatTypeGroup), channel.ID, now); err != nil {
 				return err
 			}
 		}
@@ -3498,13 +3452,7 @@ func (s *Service) DeleteChannel(channelID string) error {
 			return err
 		}
 		now := time.Now().UTC()
-		if err := tx.Model(&BindingRequest{}).
-			Where("im_channel_id = ? AND status = ?", channelID, IMBindingRequestPending).
-			Updates(map[string]any{
-				"status":       IMBindingRequestCancelled,
-				"cancelled_at": now,
-				"updated_at":   now,
-			}).Error; err != nil {
+		if err := cancelBindingLinks(tx, channelID, now); err != nil {
 			return err
 		}
 		var err error
@@ -3548,6 +3496,11 @@ func (s *Service) ToggleChannel(channelID string) (*IMChannel, error) {
 		}
 		if err := validateChannel(&ch); err != nil {
 			return err
+		}
+		if !ch.Enabled && SupportsPersonalBinding(ch.Platform) {
+			if err := cancelBindingLinks(tx, channelID, time.Now().UTC()); err != nil {
+				return err
+			}
 		}
 		if !ch.Enabled && ch.BindingMode == BindingModeUnified {
 			if err := tx.Model(&UserBinding{}).

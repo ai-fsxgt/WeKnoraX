@@ -101,35 +101,33 @@ curl -X POST $BASE/api/v1/system/admin/im-channels/wechat/qrcode/status -H "Auth
   -H 'Content-Type: application/json' -d '{"qrcode":"qr-1"}'
 ```
 
-## IM 个人绑定（需认证）
+## IM 绑定（需认证）
 
-以下接口要求 Bearer 登录态和 Viewer+ 权限，不接受 API Key。绑定只支持企业微信、飞书、Lark、Slack、Telegram 和钉钉的私聊。
+以下接口要求 Bearer 登录态和 Viewer+ 权限，不接受 API Key。机器人从经过平台验证的私聊或群聊消息中确定绑定目标，回复 5 分钟内有效的一次性链接。网页从链接片段读取令牌，通过请求体提交。
 
 ### GET /api/v1/im/channels
 
-用途：列出已启用且支持个人绑定的机器人，不返回凭据。
+列出已启用且支持绑定的机器人，不返回凭据。
 
-响应：200 `{"data":[{"id":"ch-1","platform":"feishu","name":"飞书客服"}]}`
+响应示例为 `{"data":[{"id":"ch-1","platform":"feishu","name":"飞书客服","binding_mode":"flexible","allow_group_chat":true,"is_bound":false}]}`。
 
-### POST /api/v1/im/binding-requests
+### POST /api/v1/im/binding-links/preview
 
-用途：为当前用户、指定机器人和工作空间生成有效期为 5 分钟的一次性绑定码。
+提交 `{"token":"<链接令牌>"}` 查看绑定目标。预览不会消费链接。
 
-请求体：`{"im_channel_id":"ch-1","tenant_id":1}`。
+响应示例为 `{"data":{"user_id":"u-1","platform":"feishu","channel_name":"飞书客服","binding_mode":"flexible","chat_type":"group","external_user_id":"oc_xxx","external_user_name":""}}`。
 
-响应：200 `{"data":{"id":"br-1","code":"WK-...","im_channel_id":"ch-1","platform":"feishu","channel_name":"飞书客服","tenant_id":1,"status":"pending","expires_at":"..."}}`
+### POST /api/v1/im/binding-links/confirm
 
-用户需要在对应客户端中私聊机器人，直接发送完整绑定码，不需要 `/bind` 命令。
+提交 `{"token":"<链接令牌>","tenant_id":1,"expected_user_id":"u-1"}` 确认授权。`expected_user_id` 必须填入预览返回的 `user_id`。服务端以当前登录账号授权，账号必须是所选工作空间的有效成员。灵活模式绑定当前私聊或群聊，统一模式授权整个机器人。
 
-### GET /api/v1/im/binding-requests/:id
-
-用途：查询当前用户创建的绑定请求。`status` 可能为 `pending`、`consumed`、`cancelled` 或 `expired`；查询响应不再返回绑定码。
+确认成功返回 200 和 `{"success":true}`。无空间权限返回 403，已有绑定冲突返回 409。若登录账号与预览账号不同，返回 409 和 `binding_account_changed`，链接不会被消耗，需要重新预览并确认。两个接口在链接无效、已使用或过期时均返回 410。
 
 ### GET /api/v1/im/bindings
 
 用途：列出当前用户的有效绑定。
 
-响应：200 `{"data":[{"id":"b-1","im_channel_id":"ch-1","platform":"feishu","channel_name":"飞书客服","external_user_id":"ou_xxx","external_user_name":"张三","tenant_id":1,"tenant_name":"研发空间","created_at":"..."}]}`
+响应：200 `{"data":[{"id":"b-1","im_channel_id":"ch-1","platform":"feishu","channel_name":"飞书客服","external_user_id":"ou_xxx","external_user_name":"张三","chat_type":"direct","binding_scope":"conversation","tenant_id":1,"tenant_name":"研发空间","created_at":"..."}]}`
 
 ### DELETE /api/v1/im/bindings/:id
 

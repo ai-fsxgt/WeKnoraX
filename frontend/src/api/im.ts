@@ -64,18 +64,14 @@ export interface IMUserBinding {
   created_at: string
 }
 
-export interface IMBindingRequest {
-  id: string
-  code?: string
-  im_channel_id: string
+export interface IMBindingLink {
+  user_id: string
   platform: IMPlatform
   channel_name: string
   binding_mode: IMChannelSummary['binding_mode']
-  allow_group_chat: boolean
-  tenant_id: number
-  status: 'pending' | 'consumed' | 'cancelled' | 'expired'
-  binding_id?: string
-  expires_at: string
+  chat_type: IMUserBinding['chat_type']
+  external_user_id: string
+  external_user_name: string
 }
 
 export interface WeChatQRCodeResult {
@@ -116,15 +112,16 @@ export function listBindableIMChannels() {
   return get<{ data: BindableIMChannel[] }>('/api/v1/im/channels')
 }
 
-export function createIMBindingRequest(imChannelId: string, tenantId: number) {
-  return post<{ data: IMBindingRequest }>('/api/v1/im/binding-requests', {
-    im_channel_id: imChannelId,
-    tenant_id: tenantId,
-  })
+export function previewIMBindingLink(token: string) {
+  return post<{ data: IMBindingLink }>('/api/v1/im/binding-links/preview', { token })
 }
 
-export function getIMBindingRequest(id: string) {
-  return get<{ data: IMBindingRequest }>(`/api/v1/im/binding-requests/${id}`)
+export function confirmIMBindingLink(token: string, tenantId: number, expectedUserId: string) {
+  return post<{ success: boolean }>('/api/v1/im/binding-links/confirm', {
+    token,
+    tenant_id: tenantId,
+    expected_user_id: expectedUserId,
+  })
 }
 
 export function listIMBindings() {

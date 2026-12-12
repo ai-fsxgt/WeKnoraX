@@ -45,9 +45,12 @@ var versionedSQLiteColumns = map[string][]string{
 	"im_channels":         {"created_by", "allow_group_chat", "binding_mode"}, // 000091, 000092, 000095
 	"im_user_bindings":    {"chat_type", "binding_scope"},                     // 000092, 000095
 	"im_channel_sessions": {"binding_id", "context_key"},                      // 000091, 000092
+	"im_binding_requests": { // 000098
+		"token_hash", "chat_type", "external_user_id", "external_user_name",
+	},
 }
 
-const expectedSQLiteMigrationVersion = 22
+const expectedSQLiteMigrationVersion = 23
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)

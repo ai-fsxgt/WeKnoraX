@@ -75,6 +75,12 @@ const router = createRouter({
       meta: { requiresAuth: true, requiresInit: false, requiresTenant: false }
     },
     {
+      path: '/integrations/im-bind',
+      name: 'imBindingConfirm',
+      component: () => import('../views/integrations/IMBindingConfirm.vue'),
+      meta: { requiresInit: true, requiresAuth: true },
+    },
+    {
       path: '/integrations/authorize',
       name: 'integrationAuthorization',
       component: () => import('../views/integrations/IntegrationAuthorization.vue'),
@@ -373,11 +379,10 @@ router.beforeEach(async (to, from, next) => {
     if (!authStore.isLoggedIn) {
       const restored = await hydrateSessionFromToken(authStore)
       if (restored) {
-        next(
-          !authStore.hasValidTenant && requiresTenant()
-            ? '/onboarding/workspace'
-            : to.fullPath,
-        )
+        const needsWorkspace = !authStore.hasValidTenant && requiresTenant()
+        // 集成页面在创建或加入空间后需要回到原地址
+        if (needsWorkspace) rememberIntegrationLoginReturn(to.fullPath)
+        next(needsWorkspace ? '/onboarding/workspace' : to.fullPath)
         return
       }
 
@@ -406,6 +411,7 @@ router.beforeEach(async (to, from, next) => {
   }
 
   if (requiresTenant() && !authStore.hasValidTenant) {
+    rememberIntegrationLoginReturn(to.fullPath)
     next('/onboarding/workspace')
     return
   }
