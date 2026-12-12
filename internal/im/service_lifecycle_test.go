@@ -135,6 +135,9 @@ func TestEnsureChannelAdapterRefreshesStaleConfig(t *testing.T) {
 	if counters.starts.Load() != 2 || counters.stops.Load() != 1 {
 		t.Fatalf("runtime was not rebuilt exactly once: starts=%d stops=%d", counters.starts.Load(), counters.stops.Load())
 	}
+	if err := svc.HandleMessage(context.Background(), &IncomingMessage{}, channel); err == nil {
+		t.Fatal("message verified by the previous adapter was accepted after replacement")
+	}
 }
 
 func TestEnsureChannelAdapterStopsDisabledCachedChannel(t *testing.T) {

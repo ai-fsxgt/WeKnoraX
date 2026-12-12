@@ -218,10 +218,6 @@ func parseTelegramMessage(msg *telegramMsg, bot botIdentity) *im.IncomingMessage
 }
 
 func normalizeGroupContent(content, botUsername string) (string, bool) {
-	if im.IsBindingCode(content) {
-		return content, true
-	}
-
 	fields := strings.Fields(content)
 	if len(fields) == 0 {
 		return content, false

@@ -3,8 +3,6 @@ package handler
 import (
 	"errors"
 	"net/http"
-	"os"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -15,27 +13,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-// frontendBaseURLFor returns the externally-visible SPA origin used to
-// compose absolute share-link URLs. Lookup order:
-//  1. config.FrontendBaseURL (set in YAML or via ${FRONTEND_BASE_URL})
-//  2. FRONTEND_BASE_URL env at request time (so an operator can roll
-//     the value out without restarting the server)
-//  3. empty — handler emits a host-relative URL ("/register?token=…")
-//     and the SPA resolves it against the current origin.
-//
-// Trailing slashes are stripped so callers can append "/register?…"
-// cleanly.
-func frontendBaseURLFor(cfg *config.Config) string {
-	candidate := ""
-	if cfg != nil {
-		candidate = strings.TrimSpace(cfg.FrontendBaseURL)
-	}
-	if candidate == "" {
-		candidate = strings.TrimSpace(os.Getenv("FRONTEND_BASE_URL"))
-	}
-	return strings.TrimRight(candidate, "/")
-}
-
 // buildInviteRegisterURL composes the registration URL Owners hand
 // to invitees. Plaintext token is URL-safe by construction (base64url)
 // so no extra escaping is required.
@@ -43,7 +20,7 @@ func buildInviteRegisterURL(cfg *config.Config, plainToken string) string {
 	if plainToken == "" {
 		return ""
 	}
-	return frontendBaseURLFor(cfg) + "/register?token=" + plainToken
+	return cfg.FrontendOrigin() + "/register?token=" + plainToken
 }
 
 // createInviteLinkRequest is the body for POST /tenants/:id/invite-links.

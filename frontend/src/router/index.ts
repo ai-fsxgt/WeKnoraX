@@ -75,6 +75,12 @@ const router = createRouter({
       meta: { requiresAuth: true, requiresInit: false, requiresTenant: false }
     },
     {
+      path: '/integrations/im-bind',
+      name: 'imBindingConfirm',
+      component: () => import('../views/integrations/IMBindingConfirm.vue'),
+      meta: { requiresInit: true, requiresAuth: true },
+    },
+    {
       path: '/integrations/authorize',
       name: 'integrationAuthorization',
       component: () => import('../views/integrations/IntegrationAuthorization.vue'),

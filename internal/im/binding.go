@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base32"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,20 +12,17 @@ import (
 
 	apprepo "github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
-const (
-	bindingCodePrefix = "WK-"
-	bindingCodeBytes  = 10
-	bindingCodeTTL    = 5 * time.Minute
-)
+const bindingLinkTTL = 5 * time.Minute
 
 var (
-	// ErrBindingCodeInvalid means a binding code is malformed, expired, or already used.
-	ErrBindingCodeInvalid = errors.New("invalid or expired binding code")
+	// ErrBindingLinkInvalid means a binding link is unknown, expired or no longer pending.
+	ErrBindingLinkInvalid = errors.New("invalid or expired binding link")
+	// ErrBindingAccountChanged prevents confirming under a different login than the preview.
+	ErrBindingAccountChanged = errors.New("binding account changed after preview")
 	// ErrBindingIdentityInUse prevents one IM identity from belonging to multiple accounts.
 	ErrBindingIdentityInUse = errors.New("IM identity is already bound to another account")
 	// ErrBindingUserInUse prevents one account from binding multiple direct identities on the same bot.
@@ -37,20 +33,15 @@ var (
 	ErrBindingMembershipInvalid = errors.New("workspace membership is unavailable")
 )
 
-// BindingRequestResult is safe to return to the authenticated user who
-// initiated a request. Code is populated only by CreateBindingRequest.
-type BindingRequestResult struct {
-	ID             string    `json:"id"`
-	Code           string    `json:"code,omitempty"`
-	IMChannelID    string    `json:"im_channel_id"`
-	Platform       string    `json:"platform"`
-	ChannelName    string    `json:"channel_name"`
-	BindingMode    string    `json:"binding_mode"`
-	AllowGroupChat bool      `json:"allow_group_chat"`
-	TenantID       uint64    `json:"tenant_id"`
-	Status         string    `json:"status"`
-	BindingID      *string   `json:"binding_id,omitempty"`
-	ExpiresAt      time.Time `json:"expires_at"`
+// BindingLinkView shows the target and scope before a user authorizes a workspace.
+type BindingLinkView struct {
+	UserID           string   `json:"user_id"`
+	Platform         string   `json:"platform"`
+	ChannelName      string   `json:"channel_name"`
+	BindingMode      string   `json:"binding_mode"`
+	ChatType         ChatType `json:"chat_type"`
+	ExternalUserID   string   `json:"external_user_id"`
+	ExternalUserName string   `json:"external_user_name"`
 }
 
 // UserBindingView is the authenticated user's projection of an active binding.
@@ -79,38 +70,9 @@ type BindableChannel struct {
 	IsBound        bool   `json:"is_bound"`
 }
 
-func generateBindingCode() (string, error) {
-	raw := make([]byte, bindingCodeBytes)
-	if _, err := rand.Read(raw); err != nil {
-		return "", fmt.Errorf("generate binding code: %w", err)
-	}
-	encoded := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw)
-	return bindingCodePrefix + encoded, nil
-}
-
-func normalizeBindingCode(code string) (string, bool) {
-	code = strings.ToUpper(strings.TrimSpace(code))
-	if !strings.HasPrefix(code, bindingCodePrefix) || len(code) != len(bindingCodePrefix)+16 {
-		return "", false
-	}
-	for _, r := range strings.TrimPrefix(code, bindingCodePrefix) {
-		if (r < 'A' || r > 'Z') && (r < '2' || r > '7') {
-			return "", false
-		}
-	}
-	return code, true
-}
-
-func hashBindingCode(code string) string {
-	sum := sha256.Sum256([]byte(code))
+func hashBindingToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
-}
-
-// IsBindingCode reports whether a private text message is reserved for the
-// binding flow. Malformed WK-prefixed values are still consumed by that flow so
-// they can never reach the model as ordinary prompts.
-func IsBindingCode(content string) bool {
-	return strings.HasPrefix(strings.ToUpper(strings.TrimSpace(content)), bindingCodePrefix)
 }
 
 func (s *Service) validateBindingAccess(
@@ -155,29 +117,6 @@ func isInactiveBindingError(err error) bool {
 	return errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrBindingMembershipInvalid)
 }
 
-func (s *Service) getBindableChannel(channelID string) (*IMChannel, error) {
-	channel, err := s.GetChannelByID(channelID)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrBindingUnavailable
-		}
-		return nil, err
-	}
-	if !channel.Enabled || !SupportsPersonalBinding(channel.Platform) {
-		return nil, ErrBindingUnavailable
-	}
-	if channel.BindingMode == BindingModeUnified {
-		bound, err := channelHasUnifiedBinding(s.db, channel.ID)
-		if err != nil {
-			return nil, err
-		}
-		if bound {
-			return nil, ErrChannelAlreadyBound
-		}
-	}
-	return channel, nil
-}
-
 func lockChannel(tx *gorm.DB, channelID string) (*IMChannel, error) {
 	// SQLite has no FOR UPDATE. Acquire its write lock before reading the channel
 	// so binding, revocation and mode changes cannot use a stale read snapshot.
@@ -196,21 +135,14 @@ func lockChannel(tx *gorm.DB, channelID string) (*IMChannel, error) {
 	return &channel, nil
 }
 
-func lockBindableChannel(tx *gorm.DB, channelID string, chatType ChatType) (*IMChannel, error) {
-	channel, err := lockChannel(tx, channelID)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrBindingUnavailable
-		}
-		return nil, err
-	}
+func validateBindingChannel(channel *IMChannel, chatType ChatType) error {
 	if !channel.Enabled || !SupportsPersonalBinding(channel.Platform) {
-		return nil, ErrBindingUnavailable
+		return ErrBindingUnavailable
 	}
-	if chatType == ChatTypeGroup && !channel.AllowGroupChat {
-		return nil, ErrBindingUnavailable
+	if chatType == ChatTypeGroup && (!channel.AllowGroupChat || !SupportsGroupChat(channel.Platform, channel.Mode)) {
+		return ErrBindingUnavailable
 	}
-	return channel, nil
+	return nil
 }
 
 // ListBindableChannels lists enabled system bot installations that have passed
@@ -249,234 +181,158 @@ func (s *Service) ListBindableChannels() ([]BindableChannel, error) {
 	return result, nil
 }
 
-// CreateBindingRequest creates one short-lived code and cancels older pending
-// codes for the same user and bot installation.
-func (s *Service) CreateBindingRequest(
-	ctx context.Context,
-	userID, channelID string,
-	tenantID uint64,
-) (*BindingRequestResult, error) {
-	if _, err := s.validateBindingAccess(ctx, userID, tenantID); err != nil {
-		return nil, err
-	}
-	channel, err := s.getBindableChannel(channelID)
-	if err != nil {
-		return nil, err
-	}
-	code, err := generateBindingCode()
-	if err != nil {
-		return nil, err
-	}
+// createBindingToken is only called with an identity from a verified IM event.
+// The channel lock serializes issuance with confirmation and bot configuration changes.
+func (s *Service) createBindingToken(
+	ctx context.Context, channel *IMChannel, chatType ChatType, externalID, externalName string,
+) (string, error) {
+	token := rand.Text()
 	request := &BindingRequest{
-		ID:          uuid.New().String(),
-		CodeHash:    hashBindingCode(code),
-		IMChannelID: channel.ID,
-		UserID:      userID,
-		TenantID:    tenantID,
-		Status:      IMBindingRequestPending,
+		TokenHash:        hashBindingToken(token),
+		IMChannelID:      channel.ID,
+		ChatType:         chatType,
+		ExternalUserID:   externalID,
+		ExternalUserName: externalName,
 	}
-	err = s.db.Transaction(func(tx *gorm.DB) error {
-		locked, err := lockBindableChannel(tx, channel.ID, "")
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		locked, err := lockChannel(tx, channel.ID)
 		if err != nil {
 			return err
 		}
-		channel = locked
-		if locked.BindingMode == BindingModeUnified {
-			bound, err := channelHasUnifiedBinding(tx, channel.ID)
-			if err != nil {
-				return err
-			}
-			if bound {
-				return ErrChannelAlreadyBound
-			}
+		if !sameChannelRuntimeConfig(channel, locked) {
+			return ErrBindingUnavailable
 		}
-		var user types.User
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id").
-			Where("id = ?", userID).
-			First(&user).Error; err != nil {
+		if err := validateBindingChannel(locked, chatType); err != nil {
 			return err
 		}
-		createdAt := time.Now().UTC()
-		request.ExpiresAt = createdAt.Add(bindingCodeTTL)
-		if err := tx.Model(&BindingRequest{}).
-			Where("user_id = ? AND im_channel_id = ? AND status = ?", userID, channel.ID, IMBindingRequestPending).
-			Updates(map[string]any{
-				"status":       IMBindingRequestCancelled,
-				"cancelled_at": createdAt,
-				"updated_at":   createdAt,
-			}).Error; err != nil {
+		// A different request may have completed since HandleMessage looked up the binding.
+		if err := checkBindingTarget(tx, locked, request); err != nil {
 			return err
 		}
+		request.ExpiresAt = time.Now().UTC().Add(bindingLinkTTL)
 		return tx.Create(request).Error
 	})
 	if err != nil {
-		return nil, fmt.Errorf("create binding request: %w", err)
+		return "", err
 	}
-	return bindingRequestResult(request, channel, code), nil
+	return token, nil
 }
 
-// GetBindingRequest returns only a request owned by the current web user.
-func (s *Service) GetBindingRequest(userID, requestID string) (*BindingRequestResult, error) {
+func pendingBindingRequest(db *gorm.DB, token string) (*BindingRequest, error) {
 	var request BindingRequest
-	if err := s.db.Where("id = ? AND user_id = ?", requestID, userID).First(&request).Error; err != nil {
-		return nil, err
+	err := db.Where("token_hash = ? AND status = ? AND expires_at > ?",
+		hashBindingToken(token), IMBindingRequestPending, time.Now().UTC()).First(&request).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrBindingLinkInvalid
 	}
-	var channel IMChannel
-	if err := s.db.Unscoped().Where("id = ?", request.IMChannelID).First(&channel).Error; err != nil {
-		return nil, err
-	}
-	return bindingRequestResult(&request, &channel, ""), nil
+	return &request, err
 }
 
-func bindingRequestResult(request *BindingRequest, channel *IMChannel, code string) *BindingRequestResult {
-	status := request.Status
-	if status == IMBindingRequestPending && !request.ExpiresAt.After(time.Now()) {
-		status = "expired"
-	}
-	return &BindingRequestResult{
-		ID:             request.ID,
-		Code:           code,
-		IMChannelID:    request.IMChannelID,
-		Platform:       channel.Platform,
-		ChannelName:    channel.Name,
-		BindingMode:    channel.BindingMode,
-		AllowGroupChat: channel.AllowGroupChat,
-		TenantID:       request.TenantID,
-		Status:         status,
-		BindingID:      request.BindingID,
-		ExpiresAt:      request.ExpiresAt,
-	}
-}
-
-// ConsumeBindingCode atomically establishes a binding for a verified direct
-// user identity or group conversation identity.
-func (s *Service) ConsumeBindingCode(
-	ctx context.Context,
-	channelID string,
-	chatType ChatType,
-	externalUserID, externalUserName, code string,
-) (*UserBinding, error) {
-	code, ok := normalizeBindingCode(code)
-	if !ok || strings.TrimSpace(externalUserID) == "" ||
-		(chatType != ChatTypeDirect && chatType != ChatTypeGroup) {
-		return nil, ErrBindingCodeInvalid
-	}
-	channel, err := s.getBindableChannel(channelID)
+// PreviewBindingLink reads the target without claiming it, including when the page is reloaded.
+func (s *Service) PreviewBindingLink(ctx context.Context, userID, token string) (*BindingLinkView, error) {
+	request, err := pendingBindingRequest(s.db.WithContext(ctx), token)
 	if err != nil {
 		return nil, err
 	}
-	if chatType == ChatTypeGroup && !channel.AllowGroupChat {
+	channel, err := s.GetChannelByID(request.IMChannelID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrBindingUnavailable
 	}
-	lookupTime := time.Now().UTC()
-	var pendingRequest BindingRequest
-	if err := s.db.WithContext(ctx).
-		Where("code_hash = ? AND im_channel_id = ? AND status = ? AND expires_at > ?",
-			hashBindingCode(code), channel.ID, IMBindingRequestPending, lookupTime).
-		First(&pendingRequest).Error; err != nil {
+	if err != nil {
+		return nil, err
+	}
+	if err := validateBindingChannel(channel, request.ChatType); err != nil {
+		return nil, err
+	}
+	return &BindingLinkView{
+		UserID:           userID,
+		Platform:         channel.Platform,
+		ChannelName:      channel.Name,
+		BindingMode:      channel.BindingMode,
+		ChatType:         request.ChatType,
+		ExternalUserID:   request.ExternalUserID,
+		ExternalUserName: request.ExternalUserName,
+	}, nil
+}
+
+// ConfirmBindingLink binds the IM identity from the link to the signed-in user's workspace.
+func (s *Service) ConfirmBindingLink(
+	ctx context.Context, userID, expectedUserID string, tenantID uint64, token string,
+) (*UserBinding, error) {
+	if userID != expectedUserID {
+		return nil, ErrBindingAccountChanged
+	}
+	db := s.db.WithContext(ctx)
+	request, err := pendingBindingRequest(db, token)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.validateBindingAccess(ctx, userID, tenantID); err != nil {
+		return nil, err
+	}
+	binding := &UserBinding{
+		IMChannelID:      request.IMChannelID,
+		ChatType:         request.ChatType,
+		ExternalUserID:   request.ExternalUserID,
+		ExternalUserName: request.ExternalUserName,
+		UserID:           userID,
+		TenantID:         tenantID,
+	}
+	err = db.Transaction(func(tx *gorm.DB) error {
+		channel, err := lockChannel(tx, request.IMChannelID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrBindingCodeInvalid
+			return ErrBindingUnavailable
 		}
-		return nil, err
-	}
-	if _, err := s.validateBindingAccess(ctx, pendingRequest.UserID, pendingRequest.TenantID); err != nil {
-		return nil, err
-	}
-	var binding *UserBinding
-	var replacedBindingID string
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		locked, err := lockBindableChannel(tx, channel.ID, chatType)
 		if err != nil {
 			return err
 		}
-		consumeTime := time.Now().UTC()
-		var request BindingRequest
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("code_hash = ? AND im_channel_id = ? AND status = ? AND expires_at > ?",
-				hashBindingCode(code), channel.ID, IMBindingRequestPending, consumeTime).
-			First(&request).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrBindingCodeInvalid
-			}
+		if err := validateBindingChannel(channel, request.ChatType); err != nil {
 			return err
 		}
-		if locked.BindingMode == BindingModeUnified {
-			binding, err = createUnifiedBindingInTx(tx, &request, chatType, externalUserID, externalUserName)
-			if err != nil {
+		if err := checkBindingTarget(tx, channel, request); err != nil {
+			return err
+		}
+		if channel.BindingMode == BindingModeUnified {
+			binding.BindingScope = BindingScopeChannel
+		} else if request.ChatType == ChatTypeDirect {
+			var count int64
+			if err := tx.Model(&UserBinding{}).
+				Where("im_channel_id = ? AND user_id = ? AND revoked_at IS NULL", channel.ID, userID).
+				Where("chat_type = ? AND binding_scope = ?", ChatTypeDirect, BindingScopeConversation).
+				Count(&count).Error; err != nil {
 				return err
 			}
-		} else {
-			var current UserBinding
-			err := tx.Where("binding_scope = ?", BindingScopeConversation).Where(
-				"im_channel_id = ? AND chat_type = ? AND external_user_id = ? AND revoked_at IS NULL",
-				channel.ID, chatType, externalUserID,
-			).First(&current).Error
-			if err == nil {
-				if current.UserID != request.UserID {
-					return ErrBindingIdentityInUse
-				}
-				replacedBindingID = current.ID
-				if err := revokeBindingInTx(tx, &current, consumeTime); err != nil {
-					return err
-				}
-			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
-			}
-
-			if chatType == ChatTypeDirect {
-				var userBinding UserBinding
-				err = tx.Where("binding_scope = ?", BindingScopeConversation).Where(
-					"im_channel_id = ? AND user_id = ? AND chat_type = ? AND revoked_at IS NULL",
-					channel.ID, request.UserID, ChatTypeDirect,
-				).First(&userBinding).Error
-				if err == nil {
-					return ErrBindingUserInUse
-				}
-				if !errors.Is(err, gorm.ErrRecordNotFound) {
-					return err
-				}
-			}
-
-			binding = &UserBinding{
-				ID:               uuid.New().String(),
-				IMChannelID:      channel.ID,
-				ExternalUserID:   strings.TrimSpace(externalUserID),
-				ExternalUserName: strings.TrimSpace(externalUserName),
-				ChatType:         chatType,
-				UserID:           request.UserID,
-				TenantID:         request.TenantID,
-				Status:           IMBindingStatusActive,
-			}
-			if err := tx.Create(binding).Error; err != nil {
-				return err
+			if count != 0 {
+				return ErrBindingUserInUse
 			}
 		}
+		if err := tx.Create(binding).Error; err != nil {
+			return err
+		}
+
+		// Recheck after the channel lock. A lost race or expiry rolls back the grant as well.
+		now := time.Now().UTC()
 		result := tx.Model(&BindingRequest{}).
-			Where("id = ? AND status = ?", request.ID, IMBindingRequestPending).
+			Where("id = ? AND status = ? AND expires_at > ?", request.ID, IMBindingRequestPending, now).
 			Updates(map[string]any{
-				"status":                   IMBindingRequestConsumed,
-				"claimed_external_user_id": binding.ExternalUserID,
-				"binding_id":               binding.ID,
-				"consumed_at":              consumeTime,
-				"updated_at":               consumeTime,
+				"status": IMBindingRequestConsumed, "consumed_at": now, "binding_id": binding.ID,
+				"user_id": userID, "tenant_id": tenantID,
 			})
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected != 1 {
-			return ErrBindingCodeInvalid
+			return ErrBindingLinkInvalid
 		}
-		if binding.BindingScope == BindingScopeChannel {
-			return cancelChannelBindingCodes(tx, channel.ID, consumeTime)
+		// All outstanding links for the same grant must stay invalid after revocation.
+		links := tx
+		if binding.BindingScope == BindingScopeConversation {
+			links = tx.Where("chat_type = ? AND external_user_id = ?", binding.ChatType, binding.ExternalUserID)
 		}
-		return nil
+		return cancelBindingLinks(links, channel.ID, now)
 	})
 	if err != nil {
 		return nil, err
-	}
-	if replacedBindingID != "" {
-		s.cancelBindingRequests(replacedBindingID)
 	}
 	return binding, nil
 }
@@ -521,7 +377,7 @@ func revokeChannelBindingsInTx(tx *gorm.DB, channelID string, now time.Time) ([]
 
 // ListUserBindings returns active bindings owned by one web user.
 func (s *Service) ListUserBindings(userID string) ([]UserBindingView, error) {
-	var rows []UserBindingView
+	rows := make([]UserBindingView, 0)
 	err := s.db.Table("im_user_bindings AS b").
 		Select(`b.id, b.im_channel_id, c.platform, c.name AS channel_name,
                 b.external_user_id, b.external_user_name, b.chat_type, b.binding_scope, b.tenant_id,
@@ -551,13 +407,7 @@ func (s *Service) RevokeUserBinding(userID, bindingID string) error {
 			First(&binding).Error; err != nil {
 			return err
 		}
-		if err := revokeBindingInTx(tx, &binding, now); err != nil {
-			return err
-		}
-		if binding.BindingScope == BindingScopeChannel {
-			return cancelChannelBindingCodes(tx, binding.IMChannelID, now)
-		}
-		return nil
+		return revokeBindingInTx(tx, &binding, now)
 	})
 	if err == nil {
 		s.cancelBindingRequests(bindingID)

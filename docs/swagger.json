@@ -2617,14 +2617,14 @@
                 }
             }
         },
-        "/im/binding-requests": {
+        "/im/binding-links/confirm": {
             "post": {
                 "security": [
                     {
                         "Bearer": []
                     }
                 ],
-                "description": "为当前用户和工作空间生成一次性 IM 绑定码",
+                "description": "将链接对应的私聊、群聊或整个机器人绑定至当前用户选择的工作空间",
                 "consumes": [
                     "application/json"
                 ],
@@ -2634,10 +2634,10 @@
                 "tags": [
                     "IM 绑定"
                 ],
-                "summary": "创建 IM 绑定请求",
+                "summary": "确认 IM 绑定",
                 "parameters": [
                     {
-                        "description": "绑定参数（im_channel_id/tenant_id）",
+                        "description": "必填 token、tenant_id、预览账号 expected_user_id",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -2649,7 +2649,7 @@
                 ],
                 "responses": {
                     "200": {
-                        "description": "绑定请求",
+                        "description": "绑定成功",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
@@ -2670,7 +2670,14 @@
                         }
                     },
                     "409": {
-                        "description": "机器人已统一绑定",
+                        "description": "登录账号已变更或存在绑定冲突",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "410": {
+                        "description": "链接无效、已使用或已过期",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
@@ -2679,40 +2686,53 @@
                 }
             }
         },
-        "/im/binding-requests/{id}": {
-            "get": {
+        "/im/binding-links/preview": {
+            "post": {
                 "security": [
                     {
                         "Bearer": []
                     }
                 ],
-                "description": "获取当前用户指定绑定请求的状态",
+                "description": "返回当前登录账号 user_id、机器人、会话标识及授权范围，不消耗链接",
+                "consumes": [
+                    "application/json"
+                ],
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "IM 绑定"
                 ],
-                "summary": "获取 IM 绑定请求",
+                "summary": "查看 IM 绑定链接",
                 "parameters": [
                     {
-                        "type": "string",
-                        "description": "绑定请求 ID",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
+                        "description": "链接令牌（token）",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
                     }
                 ],
                 "responses": {
                     "200": {
-                        "description": "绑定请求",
+                        "description": "绑定目标及授权范围",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
                         }
                     },
-                    "404": {
-                        "description": "绑定请求不存在",
+                    "400": {
+                        "description": "请求参数或渠道状态错误",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "410": {
+                        "description": "链接无效、已使用或已过期",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
@@ -2796,7 +2816,7 @@
                         "Bearer": []
                     }
                 ],
-                "description": "获取已启用机器人列表，包含 binding_mode 与统一模式的 is_bound 状态；已统一绑定的机器人不可生成绑定码",
+                "description": "获取已启用机器人列表，包含绑定模式和统一绑定状态",
                 "produces": [
                     "application/json"
                 ],
