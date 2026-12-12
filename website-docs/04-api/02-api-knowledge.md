@@ -22,7 +22,7 @@
 
 | 方法 | 用途 | 请求形式 | 响应 |
 | --- | --- | --- | --- |
-| `PUT` | 新增或更新文档 | `multipart/form-data` | `202` 已受理；`200` 跳过重复内容 |
+| `PUT` | 新增或更新文档 | `multipart/form-data` | `202` 已受理，`200` 跳过重复请求 |
 | `GET` | 查询处理状态 | URL 查询参数 | `200`；文档不存在为 `404` |
 | `DELETE` | 删除文档 | URL 查询参数 | `200`；文档原本不存在仍返回成功 |
 
@@ -35,6 +35,7 @@
 | `source_id` | string | 是 | 来源系统的稳定标识，最长 128 个字符 |
 | `external_id` | string | 是 | 来源系统内的文档唯一标识，最长 512 个字符 |
 | `file` | file | PUT 必填 | 完整文档文件，更新也需上传；大小受 `MAX_FILE_SIZE_MB` 限制 |
+| `folder_path` | string | 否，仅 PUT | 知识库相对目录，不含文件名。用 `/` 分隔多级目录，缺失的目录自动创建。省略时，新文档放入根目录，已有文档保留原目录。传空字符串可移回根目录。 |
 | `metadata` | JSON 字符串 | 否，仅 PUT | 值均为字符串的 JSON 对象，例如部门、分类；元数据变化也触发更新 |
 
 两个标识均需为有效 UTF-8，首尾空白会被去除。PUT 将参数放入表单，GET 和 DELETE 将标识放入 URL 查询字符串，不需要请求体。cURL 示例用 `--data-urlencode` 编码中文、空格和特殊字符。
@@ -47,12 +48,15 @@ curl --request PUT 'https://your-weknora.example.com/api/v1/knowledge-bases/<kno
   --form 'source_id=policy-system' \
   --form 'external_id=article-10001' \
   --form 'file=@/path/to/document.pdf' \
+  --form 'folder_path=HR/Policies' \
   --form 'metadata={"department":"HR"}'
 ```
 
 `--form` 自动设置包含 boundary 的 `Content-Type`，无需手动设置。首次上传创建文档，后续使用相同标识更新文档。
 
-返回 `202` 表示已受理，解析仍在后台进行，应通过 GET 查询处理状态：
+示例将文件放入知识库的 `HR/Policies` 目录。仅移动文档时，请保持文件名、文件内容和元数据不变，只修改 `folder_path`。使用 `--form 'folder_path='` 可移回根目录。
+
+返回 `202` 表示请求已受理。新建和替换文档会在后台解析，可通过 GET 查询处理状态。
 
 ```json
 {
@@ -69,7 +73,9 @@ curl --request PUT 'https://your-weknora.example.com/api/v1/knowledge-bases/<kno
 }
 ```
 
-`action` 为 `created` 或 `updated`。文件名、内容和元数据均未变化，且文档正在处理或已经完成时，返回 `200` 和 `skipped`。更新会创建新文档并清理旧文档，`knowledge_id` 随之变化；外部系统应始终使用 `source_id` 和 `external_id` 同步。
+首次创建返回 `created`。替换文档返回 `updated`，系统生成新的 `knowledge_id` 并清理旧文档。外部系统应始终使用 `source_id` 和 `external_id` 同步。
+
+文档正在处理或已经完成，且文件名、内容和元数据均未变化时，服务端会比较目录。仅目录变化时返回 `202` 和 `updated`，保留原 `knowledge_id`，不重新解析。目录也未变化时返回 `200` 和 `skipped`。
 
 ### 查询状态
 

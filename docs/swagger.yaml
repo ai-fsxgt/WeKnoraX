@@ -9300,7 +9300,7 @@ paths:
     put:
       consumes:
       - multipart/form-data
-      description: 由 source_id 和 external_id 唯一标识文档；服务端按内容指纹幂等处理
+      description: 由 source_id 和 external_id 唯一标识文档。仅变更目录时返回 updated，保留文档 ID，不重新解析。
       parameters:
       - description: 知识库ID
         in: path
@@ -9322,6 +9322,10 @@ paths:
         name: file
         required: true
         type: file
+      - description: 知识库相对目录，如 人力资源部/管理制度。省略时新建到根目录，更新保留原目录。空字符串表示根目录。
+        in: formData
+        name: folder_path
+        type: string
       - description: 业务元数据JSON
         in: formData
         name: metadata
@@ -9330,7 +9334,7 @@ paths:
       - application/json
       responses:
         "200":
-          description: 文档内容未变化
+          description: 文档内容和目录均未变化
           schema:
             additionalProperties: true
             type: object

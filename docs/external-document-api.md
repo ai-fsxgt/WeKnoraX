@@ -6,7 +6,7 @@
 
 1. 打开“知识库设置 → API 接入 → 接入密钥”，创建并保存密钥。
 2. 在“接口文档”页签复制已带入当前站点和知识库 ID 的地址与调用示例。
-3. 将示例中的 `<API_KEY>` 替换为接入密钥，使用自己的来源标识、文档标识和文件路径发起请求。
+3. 将示例中的 `<API_KEY>` 替换为接入密钥，填写来源标识、文档标识和本地文件路径，按需修改或删除 `folder_path` 参数。
 
 密钥只绑定当前知识库，授予 `ingest` 权限，包含外部文档的新增、更新、状态查询和删除操作。这组接口的 GET 同样使用 `ingest` 权限。仅支持当前空间中的知识库。
 
@@ -23,7 +23,7 @@ Header: X-API-Key: <API_KEY>
 
 | 方法 | 用途 | 参数位置 | 成功状态码 |
 | --- | --- | --- | --- |
-| `PUT` | 创建或更新文档 | `multipart/form-data` 表单 | `202`：已受理；`200`：跳过重复内容 |
+| `PUT` | 创建或更新文档 | `multipart/form-data` 表单 | `202` 已受理，`200` 跳过重复请求 |
 | `GET` | 查询处理状态 | URL 查询参数 | `200`；文档不存在为 `404` |
 | `DELETE` | 删除文档 | URL 查询参数 | `200`，文档原本不存在也返回成功 |
 
@@ -43,6 +43,7 @@ Content-Type: multipart/form-data
 | `source_id` | 是 | 来源系统的稳定标识，最长 128 个字符，例如 `policy-system` |
 | `external_id` | 是 | 文档在来源系统中的稳定唯一标识，最长 512 个字符 |
 | `file` | 是 | 完整文档文件，更新时也必须上传；大小受服务端 `MAX_FILE_SIZE_MB` 配置限制 |
+| `folder_path` | 否 | 知识库内的相对目录，不含文件名。用 `/` 分隔多级目录，缺失的目录自动创建。省略时，新文档放入根目录，已有文档保留原目录。传空字符串可移回根目录。 |
 | `metadata` | 否 | JSON 对象，值必须是字符串；元数据变化也会触发更新 |
 
 调用示例：
@@ -53,12 +54,15 @@ curl --request PUT 'https://your-weknora.example.com/api/v1/knowledge-bases/<kno
   --form 'source_id=policy-system' \
   --form 'external_id=article-10001' \
   --form 'file=@/path/to/制度文件.pdf' \
+  --form 'folder_path=人力资源部/管理制度' \
   --form 'metadata={"department":"人力资源部","category":"管理制度"}'
 ```
 
 使用 `--form` 时，由 cURL 自动设置包含 boundary 的 `Content-Type`，无需手动填写该请求头。
 
-创建或更新已受理时返回 HTTP `202`。这表示请求已受理，解析仍在后台进行，应继续通过 GET 查询处理状态：
+示例将文件放入知识库的 `人力资源部/管理制度` 目录。只想移动文档时，保持文件名、文件内容和元数据不变，修改 `folder_path` 即可。使用 `--form 'folder_path='` 可移回根目录。
+
+创建或更新请求受理后返回 HTTP `202`。新建和替换文档会在后台解析，可通过 GET 查询处理状态。
 
 ```json
 {
@@ -78,10 +82,10 @@ curl --request PUT 'https://your-weknora.example.com/api/v1/knowledge-bases/<kno
 `action` 取值：
 
 - `created`：首次创建。
-- `updated`：已创建新文档替换旧文档，并触发旧文档清理。
-- `skipped`：文件名、文件内容和元数据均未变化，且文档正在处理或已经完成，不会重复处理；此时返回 HTTP `200`。
+- `updated` 表示已替换文档或移动目录。仅移动目录时保留 `knowledge_id`，不重新解析。
+- `skipped` 表示文件名、文件内容、元数据和目录均未变化，且文档正在处理或已经完成，此时返回 HTTP `200`。
 
-文档创建后会自动进入 WeKnora 现有的解析、分块、摘要和向量化流程。更新操作会生成新的 `knowledge_id`，旧文档的分块、向量和知识图谱数据会由现有删除流程清理。
+文档创建后会自动进入 WeKnora 现有的解析、分块、摘要和向量化流程。替换文档会生成新的 `knowledge_id`，旧文档的分块、向量和知识图谱数据会由现有删除流程清理。
 
 ## 查询处理状态
 
@@ -187,7 +191,7 @@ curl --get --request DELETE 'https://your-weknora.example.com/api/v1/knowledge-b
 | `success` | 请求是否成功；创建、更新成功受理不代表解析完成 |
 | `data.action` | PUT：`created`、`updated` 或 `skipped`；DELETE：`deleted` 或 `skipped`；GET 不返回此字段 |
 | `data.source_id` / `data.external_id` | 来源系统与外部文档标识 |
-| `data.knowledge_id` | 当前内部文档 ID，更新时会变化；删除不存在的文档时省略 |
+| `data.knowledge_id` | 当前内部文档 ID，替换文档时会变化，仅移动目录时保持不变。删除不存在的文档时省略。 |
 | `data.parse_status` | 解析状态；删除成功时为删除前状态 |
 | `data.error_message` | 处理错误信息，没有错误时省略 |
 | `data.content_fingerprint` | 服务端计算的内容指纹，客户端无需计算 |
@@ -197,7 +201,7 @@ curl --get --request DELETE 'https://your-weknora.example.com/api/v1/knowledge-b
 
 - 服务端根据文件名、文件内容和业务元数据计算 SHA-256 指纹，客户端不需要计算或保存版本号。
 - 同一个 `knowledge_base_id + source_id + external_id` 的请求会串行执行，不会同时修改同一文档。
-- 内容未变化且文档正在处理或已经完成时，重复 PUT 会直接跳过。
+- `folder_path` 不参与内容指纹计算。文档正在处理或已经完成且内容指纹相同时，目录有变化就移动文档，目录相同就跳过。
 - 上一次处理状态为 `failed` 或 `cancelled` 时，重复 PUT 会重新创建并处理文档。
 - 没有客户端版本号时，服务端无法判断业务上的新旧顺序；同一文档按获得锁后的执行顺序处理，最后成功执行的请求生效。来源系统应按文档顺序发送更新，不要主动并发发送同一文档的不同历史内容。
 

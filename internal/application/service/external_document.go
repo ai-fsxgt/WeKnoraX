@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime/multipart"
 
+	werrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -50,6 +51,7 @@ func (s *externalDocumentService) UpsertExternalDocument(
 	externalID string,
 	file *multipart.FileHeader,
 	metadata map[string]string,
+	folderPath *string,
 ) (*types.ExternalDocumentResult, error) {
 	if file == nil {
 		return nil, fmt.Errorf("external document file is required")
@@ -62,27 +64,42 @@ func (s *externalDocumentService) UpsertExternalDocument(
 			return fmt.Errorf("calculate external document fingerprint: %w", err)
 		}
 
-		repo := s.knowledgeService.GetRepository()
-		tenantID := types.MustTenantIDFromContext(lockCtx)
-		dataSourceID := externalDocumentDataSourceID(sourceID)
-		existing, err := repo.FindByDataSourceExternalID(
-			lockCtx,
-			tenantID,
-			knowledgeBaseID,
-			dataSourceID,
-			externalID,
-		)
+		existing, err := s.findExternalDocument(lockCtx, knowledgeBaseID, sourceID, externalID)
 		if err != nil {
-			return fmt.Errorf("find external document: %w", err)
+			return err
 		}
 
-		if externalDocumentCanBeSkipped(existing, fingerprint) {
-			result = newExternalDocumentResult(
-				types.ExternalDocumentActionSkipped,
-				sourceID,
-				externalID,
-				existing,
+		targetFolder := ""
+		if folderPath != nil {
+			targetFolder, err = normalizeTargetFolderPath(lockCtx, *folderPath)
+			if err != nil {
+				return err
+			}
+		} else if existing != nil {
+			targetFolder = existing.FolderPath
+		}
+
+		if canReuseExternalDocument(existing, fingerprint) {
+			if targetFolder == existing.FolderPath {
+				result = newExternalDocumentResult(types.ExternalDocumentActionSkipped, sourceID, externalID, existing)
+				return nil
+			}
+
+			affected, err := s.knowledgeService.MoveKnowledgeToFolder(
+				lockCtx, knowledgeBaseID, []string{existing.ID}, targetFolder,
 			)
+			if err != nil {
+				return err
+			}
+			// Read the current status and update time within the original knowledge base.
+			moved, err := s.findExternalDocument(lockCtx, knowledgeBaseID, sourceID, externalID)
+			if err != nil {
+				return err
+			}
+			if affected == 0 || moved == nil || moved.ID != existing.ID {
+				return werrors.NewNotFoundError("external document not found")
+			}
+			result = newExternalDocumentResult(types.ExternalDocumentActionUpdated, sourceID, externalID, moved)
 			return nil
 		}
 
@@ -92,13 +109,19 @@ func (s *externalDocumentService) UpsertExternalDocument(
 			processingLockKey = lockKey
 			replacedKnowledgeID = existing.ID
 		}
+		customFileName := ""
+		if targetFolder != "" {
+			// A directory ending in "/" keeps the original multipart file name.
+			customFileName = targetFolder + "/"
+		}
+		dataSourceID := externalDocumentDataSourceID(sourceID)
 		knowledge, err := s.knowledgeService.CreateKnowledgeFromFile(
 			withExternalDocumentUpload(lockCtx, processingLockKey, replacedKnowledgeID),
 			knowledgeBaseID,
 			file,
 			externalDocumentMetadata(metadata, sourceID, externalID, dataSourceID, fingerprint),
 			nil,
-			"",
+			customFileName,
 			nil,
 			types.ChannelAPI,
 			nil,
@@ -107,6 +130,7 @@ func (s *externalDocumentService) UpsertExternalDocument(
 			return err
 		}
 
+		tenantID := types.MustTenantIDFromContext(lockCtx)
 		if knowledge.ParseStatus == types.ParseStatusFailed {
 			createErr := fmt.Errorf(
 				"external document %s failed to start processing: %s",
@@ -121,6 +145,7 @@ func (s *externalDocumentService) UpsertExternalDocument(
 
 		action := types.ExternalDocumentActionCreated
 		if existing != nil {
+			repo := s.knowledgeService.GetRepository()
 			action = types.ExternalDocumentActionUpdated
 			if err := s.knowledgeService.DeleteKnowledge(lockCtx, existing.ID); err != nil {
 				logger.Warnf(
@@ -324,7 +349,7 @@ func externalDocumentClientMetadata(metadata map[string]string) map[string]strin
 	return result
 }
 
-func externalDocumentCanBeSkipped(knowledge *types.Knowledge, fingerprint string) bool {
+func canReuseExternalDocument(knowledge *types.Knowledge, fingerprint string) bool {
 	if knowledge == nil {
 		return false
 	}

@@ -312,6 +312,7 @@ const parameters = computed(() => {
   return activeMethod.value === 'PUT'
     ? [...identifiers,
       { name: 'file', type: 'file', required: true, description: t('knowledgeEditor.apiAccess.fileHint') },
+      { name: 'folder_path', type: 'string', required: false, description: t('knowledgeEditor.apiAccess.folderPathHint') },
       { name: 'metadata', type: 'JSON', required: false, description: t('knowledgeEditor.apiAccess.metadataHint') },
     ]
     : identifiers
@@ -325,6 +326,7 @@ const requestExample = computed(() => {
       "  --form 'source_id=policy-system'",
       "  --form 'external_id=article-10001'",
       "  --form 'file=@/path/to/document.pdf'",
+      "  --form 'folder_path=HR/Policies'",
       `  --form 'metadata={"department":"HR"}'`,
     ]
     : [
